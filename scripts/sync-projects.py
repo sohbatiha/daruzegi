@@ -17,6 +17,20 @@ GIT_INCLUDES_FILE = ROOT / ".gitconfig.host-includes"
 CONTAINER_HOME = "/home/node"
 CONTAINER_GIT_INCLUDES = f"{CONTAINER_HOME}/.gitconfig.host-includes"
 CONTAINER_GIT_INCLUDE_DIR = f"{CONTAINER_HOME}/.gitconfig.host.d"
+# Container system paths that a host-path mount must never shadow
+RESERVED_PREFIXES = (
+    "/bin", "/boot", "/dev", "/etc", "/home/node", "/lib", "/lib64", "/ms-playwright",
+    "/opt", "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var", "/workspace",
+)
+
+
+def host_mirror_target(host_path: str) -> str | None:
+    """Return the absolute host path to also expose at the exact same path inside t3code."""
+    p = Path(host_path)
+    target = str((p if p.is_absolute() else ROOT / p).resolve())
+    if target == "/" or any(target == r or target.startswith(r + "/") for r in RESERVED_PREFIXES):
+        return None
+    return target
 
 
 def read_env_value(name: str, default: str = "") -> str:
@@ -431,14 +445,22 @@ def main() -> int:
                 file=sys.stderr,
             )
 
-    git_includes, git_mounts = build_git_includes(mounts)
+    mirror_mounts: list[tuple[str, str]] = []
+    for host_path, _ in mounts:
+        target = host_mirror_target(host_path)
+        if target and target not in seen_targets and not any(
+            t == target or target.startswith(t.rstrip("/") + "/") for _, t in mirror_mounts
+        ):
+            mirror_mounts.append((host_path, target))
+
+    git_includes, git_mounts = build_git_includes(mounts + mirror_mounts)
     if git_includes:
         GIT_INCLUDES_FILE.write_text(git_includes, encoding="utf-8")
         git_mounts = [(str(GIT_INCLUDES_FILE), CONTAINER_GIT_INCLUDES)] + git_mounts
     elif GIT_INCLUDES_FILE.exists():
         GIT_INCLUDES_FILE.unlink()
 
-    if not mounts and not git_mounts:
+    if not mounts and not mirror_mounts and not git_mounts:
         if OVERRIDE_FILE.exists():
             OVERRIDE_FILE.unlink()
         return 0
@@ -451,6 +473,11 @@ def main() -> int:
         "    volumes:",
     ]
     for host_path, container_path in mounts:
+        spec = f"{host_path}:{container_path}".replace("$", "$$")
+        lines.append(f"      - {json.dumps(spec)}")
+    if mirror_mounts:
+        lines.append("      # Same projects at their exact host paths")
+    for host_path, container_path in mirror_mounts:
         spec = f"{host_path}:{container_path}".replace("$", "$$")
         lines.append(f"      - {json.dumps(spec)}")
     for host_path, container_path in git_mounts:

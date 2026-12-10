@@ -54,6 +54,125 @@ BROWSER_PORT = int(os.environ.get("BROWSER_PORT", "6080"))
 MAX_HISTORY = int(os.environ.get("MIHOMO_MAX_HISTORY", "100"))
 
 _LOCK = threading.Lock()
+_REQ_LOCK = threading.Lock()
+_REQ_DOMAINS: dict[str, dict] = {}
+_REQ_IPS: dict[str, dict] = {}
+_REQ_MAX_ITEMS = 1000
+_LOG_CONN_RE = re.compile(
+    r"^\[(TCP|UDP)\]\s+(\S+)\s+-->\s+(.+?)\s+match\s+(.+?)\s+using\s+(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _split_host_port(addr: str) -> tuple[str, str]:
+    s = (addr or "").strip()
+    if s.startswith("[") and "]:" in s:
+        h, p = s[1:].rsplit("]:", 1)
+        return h.strip(), p.strip()
+    if ":" in s:
+        h, p = s.rsplit(":", 1)
+        return h.strip(), p.strip()
+    return s, ""
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _record_request(host: str, port: str, proto: str, rule: str, proxy: str, src: str = "") -> None:
+    host = (host or "").strip().rstrip(".")
+    if not host:
+        return
+    is_ip = _is_ip_literal(host)
+    # Skip fake-ip range noise if an IP literal is in 198.18.0.0/16
+    if is_ip and host.startswith("198.18."):
+        return
+    now_ts = time.time()
+    now_str = datetime.datetime.now().strftime("%H:%M:%S")
+    store = _REQ_IPS if is_ip else _REQ_DOMAINS
+    key = host.lower()
+    with _REQ_LOCK:
+        rec = store.get(key)
+        if rec is None:
+            if len(store) >= _REQ_MAX_ITEMS:
+                oldest_key = min(store, key=lambda k: store[k]["last_ts"])
+                store.pop(oldest_key, None)
+            store[key] = {
+                "target": host,
+                "kind": "ip" if is_ip else "dns",
+                "count": 1,
+                "ports": [port] if port else [],
+                "protos": [proto.upper()] if proto else [],
+                "last_rule": rule,
+                "last_proxy": proxy,
+                "last_src": src,
+                "first_seen": now_str,
+                "last_seen": now_str,
+                "last_ts": now_ts,
+            }
+        else:
+            rec["count"] += 1
+            if port and port not in rec["ports"] and len(rec["ports"]) < 8:
+                rec["ports"].append(port)
+            if proto and proto.upper() not in rec["protos"]:
+                rec["protos"].append(proto.upper())
+            if rule:
+                rec["last_rule"] = rule
+            if proxy:
+                rec["last_proxy"] = proxy
+            if src:
+                rec["last_src"] = src
+            rec["last_seen"] = now_str
+            rec["last_ts"] = now_ts
+
+
+def _request_tracker_loop() -> None:
+    """Background daemon that subscribes to Mihomo info logs to record every requested domain & IP."""
+    while True:
+        try:
+            url = "http://127.0.0.1:9090/logs?level=info"
+            req = urllib.request.Request(url, headers=_clash_headers())
+            with urllib.request.urlopen(req, timeout=None) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    payload = str(obj.get("payload", "")).strip()
+                    m = _LOG_CONN_RE.match(payload)
+                    if not m:
+                        continue
+                    proto, src_addr, dst_addr, rule, proxy = m.groups()
+                    src_host, _ = _split_host_port(src_addr)
+                    dst_host, dst_port = _split_host_port(dst_addr)
+                    _record_request(dst_host, dst_port, proto, rule.strip(), proxy.strip(), src_host)
+        except Exception:
+            time.sleep(2)
+
+
+def _get_requested_snapshot() -> dict:
+    with _REQ_LOCK:
+        domains = sorted(_REQ_DOMAINS.values(), key=lambda x: x["last_ts"], reverse=True)
+        ips = sorted(_REQ_IPS.values(), key=lambda x: x["last_ts"], reverse=True)
+    return {
+        "domains": domains[:300],
+        "ips": ips[:300],
+        "domain_count": len(_REQ_DOMAINS),
+        "ip_count": len(_REQ_IPS),
+    }
+
+
+def _clear_requested_history() -> None:
+    with _REQ_LOCK:
+        _REQ_DOMAINS.clear()
+        _REQ_IPS.clear()
 
 
 def _sha256(text: str) -> str:
@@ -769,12 +888,30 @@ def _get_monitor_snapshot() -> dict:
         req = urllib.request.Request("http://127.0.0.1:9090/connections", headers=_clash_headers())
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        conns = data.get("connections") or []
+        for c in conns:
+            m = c.get("metadata") or {}
+            proto = str(m.get("network") or "tcp")
+            port = str(m.get("destinationPort") or "")
+            src = str(m.get("sourceIP") or "")
+            rule = str(c.get("rule") or "")
+            if c.get("rulePayload"):
+                rule = f"{rule}({c.get('rulePayload')})"
+            chains = c.get("chains") or []
+            proxy = " → ".join(reversed(chains)) if chains else ""
+            host = str(m.get("host") or "").strip()
+            dst_ip = str(m.get("destinationIP") or "").strip()
+            if host and host.lower() not in _REQ_DOMAINS:
+                _record_request(host, port, proto, rule, proxy, src)
+            if dst_ip and dst_ip.lower() not in _REQ_IPS:
+                _record_request(dst_ip, port, proto, rule, proxy, src)
         return {
             "ok": True,
             "uploadTotal": data.get("uploadTotal", 0),
             "downloadTotal": data.get("downloadTotal", 0),
             "memory": data.get("memory", 0),
-            "connections": data.get("connections") or [],
+            "connections": conns,
+            "requested": _get_requested_snapshot(),
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc), "connections": [], "uploadTotal": 0, "downloadTotal": 0, "memory": 0}
@@ -1739,6 +1876,20 @@ HTML_PAGE = r"""<!doctype html>
 
     <div class="card">
       <div class="form-row" style="justify-content:space-between;">
+        <strong>🌐 Requested Domains (DNS) &amp; IPs</strong>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <button id="reqTabAll" class="primary" style="padding:4px 10px;font-size:12px;" onclick="setReqFilterKind('all')">All (<span id="reqCountAll">0</span>)</button>
+          <button id="reqTabDns" style="padding:4px 10px;font-size:12px;" onclick="setReqFilterKind('dns')">DNS Domains (<span id="reqCountDns">0</span>)</button>
+          <button id="reqTabIp" style="padding:4px 10px;font-size:12px;" onclick="setReqFilterKind('ip')">IPs (<span id="reqCountIp">0</span>)</button>
+          <input id="reqFilter" type="text" placeholder="Filter domain, IP, proxy…" oninput="renderRequestedHosts()">
+          <button onclick="clearRequestedHistory()">Clear</button>
+        </div>
+      </div>
+      <div id="reqTableWrap" style="overflow-x:auto;max-height:360px;overflow-y:auto;color:var(--muted);font-size:13px;">Collecting requested domains &amp; IPs…</div>
+    </div>
+
+    <div class="card">
+      <div class="form-row" style="justify-content:space-between;">
         <strong>🔗 Active Connections</strong>
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
           <input id="connFilter" type="text" placeholder="Filter connections…" oninput="renderConnections()">
@@ -1830,7 +1981,38 @@ let currentState = null;
 
 let checkLoadedOnce = false;
 
-function switchTab(name) {
+const TAB_ROUTES = {
+  editor: '/rules',
+  proxies: '/proxies',
+  portfwd: '/port-forwarding',
+  test: '/test',
+  monitor: '/monitoring',
+  history: '/history',
+  check: '/security',
+};
+
+const ROUTE_TO_TAB = {
+  '/': 'editor',
+  '/index.html': 'editor',
+  '/rules': 'editor',
+  '/proxies': 'proxies',
+  '/port-forwarding': 'portfwd',
+  '/test': 'test',
+  '/monitoring': 'monitor',
+  '/history': 'history',
+  '/security': 'check',
+};
+
+function tabFromLocation() {
+  const path = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+  if (ROUTE_TO_TAB[path]) return ROUTE_TO_TAB[path];
+  const hash = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
+  if (TAB_ROUTES[hash]) return hash;
+  if (ROUTE_TO_TAB['/' + hash]) return ROUTE_TO_TAB['/' + hash];
+  return 'editor';
+}
+
+function switchTab(name, updateUrl = true) {
   const tabs = [
     ['editor', 'panelEditor', 'tabBtnEditor'],
     ['proxies', 'panelProxies', 'tabBtnProxies'],
@@ -1840,9 +2022,16 @@ function switchTab(name) {
     ['history', 'panelHistory', 'tabBtnHistory'],
     ['check', 'panelCheck', 'tabBtnCheck'],
   ];
+  if (!TAB_ROUTES[name]) name = 'editor';
   for (const [key, panelId, btnId] of tabs) {
     document.getElementById(panelId).classList.toggle('hidden', name !== key);
     document.getElementById(btnId).classList.toggle('active', name === key);
+  }
+  if (updateUrl && window.history && window.history.pushState) {
+    const targetPath = TAB_ROUTES[name] || '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ tab: name }, '', targetPath);
+    }
   }
   if (name === 'portfwd') {
     loadPortForwards();
@@ -1856,6 +2045,10 @@ function switchTab(name) {
     stopMonitoring();
   }
 }
+
+window.addEventListener('popstate', () => {
+  switchTab(tabFromLocation(), false);
+});
 
 async function loadPortForwards() {
   const banner = document.getElementById('pfGatewayBanner');
@@ -2842,8 +3035,78 @@ async function pollMonitor() {
       document.getElementById('monUpSpeed').textContent = fmtBytes(uSpeed) + '/s';
     }
     prevTraffic = { ts: now, down: d.downloadTotal || 0, up: d.uploadTotal || 0 };
+    renderRequestedHosts();
     renderConnections();
   } catch (_) {}
+}
+
+let reqFilterKind = 'all';
+
+function setReqFilterKind(kind) {
+  reqFilterKind = kind;
+  document.getElementById('reqTabAll').classList.toggle('primary', kind === 'all');
+  document.getElementById('reqTabDns').classList.toggle('primary', kind === 'dns');
+  document.getElementById('reqTabIp').classList.toggle('primary', kind === 'ip');
+  renderRequestedHosts();
+}
+
+function renderRequestedHosts() {
+  const wrap = document.getElementById('reqTableWrap');
+  const d = lastMonitorData;
+  const req = (d && d.requested) || { domains: [], ips: [], domain_count: 0, ip_count: 0 };
+  const dnsCount = req.domain_count || 0;
+  const ipCount = req.ip_count || 0;
+  document.getElementById('reqCountDns').textContent = dnsCount;
+  document.getElementById('reqCountIp').textContent = ipCount;
+  document.getElementById('reqCountAll').textContent = dnsCount + ipCount;
+
+  let list = [];
+  if (reqFilterKind === 'dns') list = req.domains || [];
+  else if (reqFilterKind === 'ip') list = req.ips || [];
+  else list = [...(req.domains || []), ...(req.ips || [])].sort((a, b) => (b.last_ts || 0) - (a.last_ts || 0));
+
+  const q = (document.getElementById('reqFilter').value || '').trim().toLowerCase();
+  if (q) {
+    list = list.filter(it =>
+      `${it.target} ${it.kind} ${(it.ports||[]).join(',')} ${it.last_rule||''} ${it.last_proxy||''}`.toLowerCase().includes(q)
+    );
+  }
+
+  if (!list.length) {
+    wrap.innerHTML = '<div style="color:var(--muted)">No requested domains or IPs recorded yet.</div>';
+    return;
+  }
+
+  wrap.innerHTML = `<table class="rule-table">
+    <thead><tr><th>Type</th><th>Domain / IP</th><th>Ports</th><th>Hits</th><th>Rule</th><th>Outbound</th><th>Last Seen</th><th style="width:62px"></th></tr></thead>
+    <tbody>${list.slice(0, 200).map(it => {
+      const badge = it.kind === 'dns'
+        ? '<span class="pill" style="color:#60a5fa;border-color:#3b82f655;">DNS</span>'
+        : '<span class="pill" style="color:#f59e0b;border-color:#f59e0b55;">IP</span>';
+      const ports = (it.ports || []).join(', ') || '—';
+      const protos = (it.protos || []).join('/');
+      const firstPort = parseInt((it.ports || [])[0] || '443', 10) || 443;
+      const proxyColor = (it.last_proxy || '').includes('DIRECT') ? 'color:#f87171;' : 'color:#4ade80;';
+      return `<tr>
+        <td>${badge}</td>
+        <td><code>${escapeHtml(it.target)}</code></td>
+        <td style="font-size:12px;"><code>${escapeHtml(ports)}</code> <span class="meta-line">${escapeHtml(protos)}</span></td>
+        <td><span class="pill">${it.count || 1}</span></td>
+        <td><code style="font-size:12px;">${escapeHtml(it.last_rule || '')}</code></td>
+        <td><code style="font-size:12px;${proxyColor}">${escapeHtml(it.last_proxy || '')}</code></td>
+        <td style="font-size:12px;white-space:nowrap;">${escapeHtml(it.last_seen || '')}</td>
+        <td><button style="padding:3px 7px;font-size:11px;" onclick="switchTab('test');quickRuleTest(${JSON.stringify(it.target)}, ${firstPort}, 'tcp')">🔍 Test</button></td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+async function clearRequestedHistory() {
+  await fetch('/api/monitor/clear-history', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  pollMonitor();
 }
 
 function renderConnections() {
@@ -3010,6 +3273,7 @@ document.getElementById('editor').addEventListener('keydown', e => {
   }
 });
 
+switchTab(tabFromLocation(), false);
 loadState();
 </script>
 </body>
@@ -3068,7 +3332,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "error": "Forbidden host"})
             return
         parsed = urlparse(self.path)
-        if parsed.path in ("/", "/index.html"):
+        clean_path = parsed.path.rstrip("/") or "/"
+        if clean_path in ("/", "/index.html", "/rules", "/proxies", "/port-forwarding", "/test", "/monitoring", "/history", "/security"):
             self._send_html(HTML_PAGE)
             return
         if parsed.path == "/api/state":
@@ -3214,6 +3479,11 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send_json(status, payload)
             return
 
+        if parsed.path == "/api/monitor/clear-history":
+            _clear_requested_history()
+            self._send_json(200, {"ok": True})
+            return
+
         if parsed.path == "/api/rule-test":
             status, payload = _run_rule_test(body)
             self._send_json(status, payload)
@@ -3269,6 +3539,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
 def main() -> int:
     _ensure_initial_snapshot()
+    threading.Thread(target=_request_tracker_loop, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", PANEL_PORT), PanelHandler)
     print(f"📝 Mihomo Rules & History Panel listening on 0.0.0.0:{PANEL_PORT}", flush=True)
     server.serve_forever()

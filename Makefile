@@ -11,51 +11,84 @@ T3_PORT           := $(or $(T3_PORT),3773)
 BROWSER_PORT      := $(or $(BROWSER_PORT),6080)
 CLASH_API_PORT    := $(or $(CLASH_API_PORT),9090)
 MIHOMO_PANEL_PORT := $(or $(MIHOMO_PANEL_PORT),9091)
+TAIL              := $(or $(TAIL),200)
+ROOT_DIR          := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 
-.PHONY: help setup sync-projects add-project remove-project projects reload-mihomo update-mihomo up build update versions down restart ps dashboard zashboard panel browser firefox pair claude claude-login codex-login opencode agy agy-login shell root-shell check logs logs-mihomo logs-t3 fix-perms
+# Allow positional arg for `make alias <name>` (e.g. `make alias t3`)
+ifeq (alias,$(firstword $(MAKECMDGOALS)))
+  ALIAS_POS := $(wordlist 2,2,$(MAKECMDGOALS))
+  ifneq ($(strip $(ALIAS_POS)),)
+    $(eval $(ALIAS_POS):;@:)
+    .PHONY: $(ALIAS_POS)
+  endif
+endif
+ALIAS_NAME        := $(or $(NAME),$(ALIAS_POS))
 
-help: ## Show available commands
-	@echo "T3 Code Workspace (Mihomo Clash Meta → Exit Node)"
-	@echo ""
-	@echo "Usage: make <target>"
-	@echo ""
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+.PHONY: help setup alias sync-projects add-project remove-project projects reload-mihomo update-mihomo up build update versions down restart ps dashboard zashboard panel browser firefox pair claude claude-login codex-login opencode agy agy-login shell root-shell check logs logs-mihomo logs-t3 fix-perms
 
-setup: ## Create .env from .env.example
+help:
+	@printf "\n\033[1;34m╔══════════════════════════════════════════════════════════════════╗\033[0m\n"
+	@printf "\033[1;34m║   🛡️  T3 Code Isolated Workspace  (Mihomo Gateway → Exit Node)   ║\033[0m\n"
+	@printf "\033[1;34m╚══════════════════════════════════════════════════════════════════╝\033[0m\n"
+	@printf "\n\033[2mUsage:\033[0m  \033[1mmake <target> [PARAM=value]\033[0m\n"
+	@awk 'BEGIN {FS = ":.*## "} \
+		/^##@ / { printf "\n\033[1;36m▸ %s\033[0m\n", substr($$0, 5) } \
+		/^[a-zA-Z0-9_-]+:.*## / { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@printf "\n\033[2mTips:\033[0m   Run \033[36mmake add-project\033[0m / \033[36mmake remove-project\033[0m without args, or add \033[36mHELP=1\033[0m to \033[36mpair\033[0m / \033[36mbrowser\033[0m / \033[36mlogs\033[0m for examples.\n\n"
+
+##@ Setup & Lifecycle
+
+setup: ## Create .env from .env.example (chmod 600)
 	@if [ -f .env ]; then echo ".env already exists"; else cp .env.example .env && chmod 600 .env && echo "created .env — edit it"; fi
 
-sync-projects: ## Generate docker-compose.override.yaml from PROJECTS in .env
-	@python3 scripts/sync-projects.py
+alias: ## Register a global shell alias for this Makefile  [make alias t3]
+ifeq ($(strip $(ALIAS_NAME)),)
+	@printf "\n\033[1;36m▸ make alias\033[0m — Register a global terminal alias to run this Makefile from any folder\n\n"
+	@printf "  \033[1mParameters:\033[0m\n"
+	@printf "    \033[36m<name>\033[0m or \033[36mNAME=<name>\033[0m  (required)  Alias name (letters, digits, _, -)\n\n"
+	@printf "  \033[1mExamples:\033[0m\n"
+	@printf "    make alias t3\n"
+	@printf "    make alias NAME=ws\n\n"
+	@printf "  \033[1mAfter setup, run from anywhere:\033[0m\n"
+	@printf "    t3 ps      ·  t3 check  ·  t3 panel  ·  t3 shell\n\n"
+else
+	@if ! printf '%s' "$(ALIAS_NAME)" | grep -Eq '^[a-zA-Z][a-zA-Z0-9_-]*$$'; then \
+		printf "\033[31m✘ Invalid alias name:\033[0m '%s' (use letters, digits, _, -)\n" "$(ALIAS_NAME)"; exit 1; \
+	fi
+	@MARKER="# claude-workspace-alias:$(ALIAS_NAME)"; \
+	LINE="alias $(ALIAS_NAME)='make -C \"$(ROOT_DIR)\" --no-print-directory' $$MARKER"; \
+	UPDATED=""; \
+	for rc in "$$HOME/.zshrc" "$$HOME/.bashrc"; do \
+		if [ -f "$$rc" ] || [ "$$rc" = "$$HOME/.zshrc" ]; then \
+			touch "$$rc"; \
+			grep -vF "$$MARKER" "$$rc" > "$${rc}.tmp" 2>/dev/null || true; \
+			printf '%s\n' "$$LINE" >> "$${rc}.tmp"; \
+			mv "$${rc}.tmp" "$$rc"; \
+			UPDATED="$$UPDATED $$rc"; \
+		fi; \
+	done; \
+	printf "\n\033[32m✔ Global alias '\033[1m%s\033[0;32m' installed!\033[0m\n" "$(ALIAS_NAME)"; \
+	printf "  Target:   \033[36mmake -C \"%s\" --no-print-directory\033[0m\n" "$(ROOT_DIR)"; \
+	printf "  Updated: %s\n" "$$UPDATED"; \
+	printf "  Activate: \033[1msource ~/.zshrc\033[0m  (or open a new terminal)\n\n"
+endif
 
-add-project: ## Add host folder(s) to PROJECTS, create if missing, remount (make add-project P=/path[:name][,/path2])
-	@if [ -z "$(P)" ]; then echo "usage: make add-project P=/path/to/project[:custom-name]"; exit 1; fi
-	@python3 scripts/sync-projects.py add "$(P)"
-	@$(MAKE) --no-print-directory up
-	@$(MAKE) --no-print-directory projects
-
-remove-project: ## Remove project(s) from PROJECTS and remount (make remove-project P=name|/path); host folder is kept
-	@if [ -z "$(P)" ]; then echo "usage: make remove-project P=<name or /path>"; exit 1; fi
-	@python3 scripts/sync-projects.py remove "$(P)"
-	@$(MAKE) --no-print-directory up
-	@$(MAKE) --no-print-directory projects
-
-projects: ## List projects in PROJECTS and whether they are mounted in t3code
-	@python3 scripts/sync-projects.py list
-
-reload-mihomo: ## Reload Mihomo config & mihomo-chain/rules.yaml (restarts mihomo in-place)
-	@$(COMPOSE) restart mihomo
-
-update-mihomo: ## Pull latest metacubex/mihomo & Zashboard UI, rebuild, and restart mihomo
-	$(COMPOSE) build --pull --no-cache mihomo
-	$(COMPOSE) up -d mihomo t3code
-
-up: sync-projects ## Start containers in background
+up: sync-projects ## Sync project mounts and start containers
 	$(COMPOSE) up -d --remove-orphans
 
 build: sync-projects ## Rebuild images and start containers
 	$(COMPOSE) up -d --build --remove-orphans
 
-update: sync-projects ## Update t3, claude, codex, opencode, agy, playwright-mcp to latest (sessions/logins kept)
+down: ## Stop and remove containers
+	$(COMPOSE) down
+
+restart: ## Restart containers
+	$(COMPOSE) restart
+
+ps: ## Show container status
+	$(COMPOSE) ps
+
+update: sync-projects ## Update t3, claude, codex, opencode, agy, playwright-mcp (logins kept)
 	@echo "==> Rebuilding t3code image with the latest CLI versions..."
 	$(COMPOSE) build --build-arg TOOLS_CACHE_BUST=$$(date +%s) t3code
 	@echo "==> Recreating t3code only (mihomo untouched; ./data and t3_userdata volumes are kept)..."
@@ -69,60 +102,116 @@ update: sync-projects ## Update t3, claude, codex, opencode, agy, playwright-mcp
 		else echo "   (none)"; fi'
 	@$(MAKE) --no-print-directory versions
 
-versions: ## Show installed versions of t3, claude, codex, opencode, agy, playwright-mcp
+versions: ## Show installed versions of all coding agent CLIs
 	@$(COMPOSE) exec -T t3code sh -c '\
 		for c in t3 claude codex opencode agy; do \
 			printf "%-15s %s  (%s)\n" "$$c" "$$($$c --version 2>/dev/null | head -n1)" "$$(command -v $$c)"; \
 		done; \
 		printf "%-15s %s\n" "playwright-mcp" "$$(jq -r .version /usr/local/lib/node_modules/@playwright/mcp/package.json 2>/dev/null)"'
 
-down: ## Stop and remove containers
-	$(COMPOSE) down
+##@ Projects & Workspace
 
-restart: ## Restart containers
-	$(COMPOSE) restart
+projects: ## List configured projects and mount status in t3code
+	@python3 scripts/sync-projects.py list
 
-ps: ## Show container status
-	$(COMPOSE) ps
+add-project: ## Add & mount host folder(s)  [P=/path[:name][,...]]
+ifeq ($(strip $(P)),)
+	@printf "\n\033[1;36m▸ make add-project\033[0m — Add host folder(s) to PROJECTS in .env and mount into /workspace\n\n"
+	@printf "  \033[1mParameters:\033[0m\n"
+	@printf "    \033[36mP\033[0m  (required)  Host path(s), comma-separated. Optional :alias sets /workspace/<alias>\n\n"
+	@printf "  \033[1mExamples:\033[0m\n"
+	@printf "    make add-project P=~/work/my-app\n"
+	@printf "    make add-project P=~/work/my-app:backend\n"
+	@printf "    make add-project P=~/work/api,~/work/web:frontend\n\n"
+	@printf "  \033[2mNote: Missing host folders are created automatically; t3code is remounted right away.\033[0m\n\n"
+else
+	@python3 scripts/sync-projects.py add "$(P)"
+	@$(MAKE) --no-print-directory up
+	@$(MAKE) --no-print-directory projects
+endif
 
-pair: ## Print a T3 Code login link (make pair TTL=30d)
+remove-project: ## Unmount project(s) from PROJECTS (host folder kept)  [P=name|/path]
+ifeq ($(strip $(P)),)
+	@printf "\n\033[1;36m▸ make remove-project\033[0m — Remove project(s) from PROJECTS in .env and remount\n\n"
+	@printf "  \033[1mParameters:\033[0m\n"
+	@printf "    \033[36mP\033[0m  (required)  Mount name, /workspace/<name>, or host path (comma-separated)\n\n"
+	@printf "  \033[1mExamples:\033[0m\n"
+	@printf "    make remove-project P=my-app\n"
+	@printf "    make remove-project P=/workspace/backend\n"
+	@printf "    make remove-project P=api,frontend\n\n"
+	@printf "  \033[2mNote: Only removes the mount; your host folder and files are never deleted.\033[0m\n\n"
+else
+	@python3 scripts/sync-projects.py remove "$(P)"
+	@$(MAKE) --no-print-directory up
+	@$(MAKE) --no-print-directory projects
+endif
+
+sync-projects: ## Regenerate docker-compose.override.yaml from .env
+	@python3 scripts/sync-projects.py
+
+fix-perms: ## Give container user (node) ownership of /workspace
+	docker exec -u 0 t3code chown -R node:node /workspace
+
+##@ Coding Agents & Shell
+
+pair: ## Print a T3 Code web login link  [TTL=1h|30d]
+ifeq ($(HELP),1)
+	@printf "\n\033[1;36m▸ make pair\033[0m — Issue a T3 Code authentication (pairing) link\n\n"
+	@printf "  \033[1mParameters:\033[0m\n"
+	@printf "    \033[36mTTL\033[0m  (optional)  Token lifetime (default: T3_PAIRING_TTL from .env, e.g. 1h)\n\n"
+	@printf "  \033[1mExamples:\033[0m\n"
+	@printf "    make pair\n"
+	@printf "    make pair TTL=30d\n\n"
+else
 	$(COMPOSE) exec t3code t3-pair $(TTL)
+endif
 
-claude: ## Run Claude Code inside t3code container
+claude: ## Run Claude Code inside t3code
 	$(COMPOSE) exec -it t3code claude
 
 claude-login: ## Log in to Claude Code (run /login inside)
 	$(COMPOSE) exec -it t3code claude
 
-codex-login: ## Log in to Codex with ChatGPT
+codex-login: ## Log in to Codex with ChatGPT (device auth)
 	$(COMPOSE) exec -it t3code codex login --device-auth
 
-opencode: ## Run OpenCode CLI inside t3code container
+opencode: ## Run OpenCode CLI inside t3code
 	$(COMPOSE) exec -it t3code opencode
 
-agy: ## Run Antigravity CLI (agy) inside t3code container
+agy: ## Run Antigravity CLI (agy) inside t3code
 	$(COMPOSE) exec -it -e SSH_CONNECTION="127.0.0.1 0 127.0.0.1 22" t3code agy
 
-agy-login: ## Log in to Antigravity CLI with Google OAuth (manual URL/code flow)
+agy-login: ## Log in to Antigravity CLI with Google OAuth
 	$(COMPOSE) exec -it -e SSH_CONNECTION="127.0.0.1 0 127.0.0.1 22" t3code agy
 
-shell: ## Open interactive bash shell inside t3code
+shell: ## Open interactive bash shell inside t3code (as node)
 	$(COMPOSE) exec -it t3code bash
 
-root-shell: ## Open interactive bash shell inside t3code as root
+root-shell: ## Open interactive bash shell inside t3code (as root)
 	$(COMPOSE) exec -it -u root t3code bash
 
-dashboard: ## Open Mihomo Clash web dashboard (Zashboard)
-	@open "http://127.0.0.1:$(CLASH_API_PORT)/ui"
-	@echo "Clash API / Zashboard: http://127.0.0.1:$(CLASH_API_PORT)/ui"
+##@ Proxy, Panels & Browsers
 
-panel: ## Open Mihomo Rules & History web panel (edit rules, diff, rollback, live reload)
+panel: ## Open Mihomo Rules, Port Forwarding & Monitoring Panel (:9091)
 	@open "http://127.0.0.1:$(MIHOMO_PANEL_PORT)"
 	@echo "Mihomo Rules & History Panel: http://127.0.0.1:$(MIHOMO_PANEL_PORT)"
 
-zashboard: dashboard ## Open Zashboard web UI (http://127.0.0.1:<CLASH_API_PORT>/ui)
+dashboard: ## Open Mihomo Clash Dashboard / Zashboard (:9090/ui)
+	@open "http://127.0.0.1:$(CLASH_API_PORT)/ui"
+	@echo "Clash API / Zashboard: http://127.0.0.1:$(CLASH_API_PORT)/ui"
 
-browser: ## Open live container browser (noVNC); optional: make browser URL=https://...
+zashboard: dashboard ## Alias for dashboard
+
+browser: ## Open live container Chromium via noVNC (:6080)  [URL=https://...]
+ifeq ($(HELP),1)
+	@printf "\n\033[1;36m▸ make browser\033[0m — Open the container's live Chromium screen via noVNC\n\n"
+	@printf "  \033[1mParameters:\033[0m\n"
+	@printf "    \033[36mURL\033[0m  (optional)  Launch Chromium directly at this URL inside t3code\n\n"
+	@printf "  \033[1mExamples:\033[0m\n"
+	@printf "    make browser\n"
+	@printf "    make browser URL=https://claude.ai\n\n"
+	@printf "  \033[2mTip: Always use make browser or make firefox for OAuth logins so the exit IP matches.\033[0m\n\n"
+else
 	@if [ -n "$(URL)" ]; then \
 		if $(COMPOSE) exec -T t3code pgrep -f 'playwright-profile' >/dev/null 2>&1; then \
 			echo "Chromium is already running inside t3code (opening live view)..."; \
@@ -135,8 +224,9 @@ browser: ## Open live container browser (noVNC); optional: make browser URL=http
 	fi
 	@open "http://127.0.0.1:$(BROWSER_PORT)/vnc.html?autoconnect=true&resize=scale"
 	@echo "Live browser viewer: http://127.0.0.1:$(BROWSER_PORT)/vnc.html?autoconnect=true&resize=scale"
+endif
 
-firefox: ## Launch hardened Firefox using SOCKS5 proxy (127.0.0.1:1080)
+firefox: ## Launch hardened macOS Firefox over SOCKS5 (:1080, TZ synced)
 	@mkdir -p $(FIREFOX_PROFILE)
 	@printf 'user_pref("network.proxy.type", 1);\n\
 user_pref("network.proxy.socks", "127.0.0.1");\n\
@@ -159,46 +249,32 @@ user_pref("intl.accept_languages", "en-US, en");\n' > $(FIREFOX_PROFILE)/user.js
 	@TZ="$(TIMEZONE)" /Applications/Firefox.app/Contents/MacOS/firefox --profile $(FIREFOX_PROFILE) --no-remote --new-instance >/dev/null 2>&1 &
 	@echo "Hardened Firefox launched on 127.0.0.1:$(SOCKS_PORT) (TZ=$(TIMEZONE))"
 
-check: ## Verify SOCKS5 IP, TUN routing, DNS, IPv6, Timezone, and endpoints
-	@echo "--- Host SOCKS5 Proxy IP (127.0.0.1:$(SOCKS_PORT)) ---"
-	@curl -s --max-time 10 --socks5-hostname 127.0.0.1:$(SOCKS_PORT) https://api.ipify.org || echo "Failed"
-	@echo ""
-	@echo "--- Container IP (t3code) ---"
-	@docker exec t3code curl -s --max-time 10 https://api.ipify.org || echo "Failed"
-	@echo ""
-	@echo "--- Transparent TUN Test (--noproxy '*', Expecting Same Exit IP) ---"
-	@docker exec t3code curl -s --noproxy "*" --max-time 10 https://api.ipify.org || echo "Failed"
-	@echo ""
-	@echo "--- Container DNS Config ---"
-	@docker exec t3code cat /etc/resolv.conf
-	@echo ""
-	@echo "--- Container Timezone & IPv6 Status ---"
-	@docker exec t3code sh -c 'echo "TZ=$${TZ:-unset} | date=$$(date "+%Y-%m-%d %H:%M:%S %Z %z") | ipv6_disabled=$$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo n/a)"'
-	@echo ""
-	@echo "--- T3 Code Local Endpoint (http://127.0.0.1:$(T3_PORT)) ---"
-	@curl -sS -o /dev/null -w "HTTP %{http_code}\n" --max-time 5 http://127.0.0.1:$(T3_PORT) || echo "Failed"
-	@echo ""
-	@echo "--- Browser Live View (http://127.0.0.1:$(BROWSER_PORT)) ---"
-	@curl -sS -o /dev/null -w "HTTP %{http_code}\n" --max-time 5 http://127.0.0.1:$(BROWSER_PORT)/vnc.html || echo "Failed"
-	@echo ""
-	@echo "--- Mihomo Clash API (http://127.0.0.1:$(CLASH_API_PORT)) ---"
-	@if [ -n "$(CLASH_API_SECRET)" ]; then \
-		curl -sS --max-time 5 -H "Authorization: Bearer $(CLASH_API_SECRET)" http://127.0.0.1:$(CLASH_API_PORT)/version || echo "Disabled or Failed"; \
-	else \
-		curl -sS --max-time 5 http://127.0.0.1:$(CLASH_API_PORT)/version || echo "Disabled or Failed"; \
-	fi
-	@echo ""
-	@echo "--- Mihomo Rules Panel (http://127.0.0.1:$(MIHOMO_PANEL_PORT)) ---"
-	@curl -sS -o /dev/null -w "HTTP %{http_code}\n" --max-time 5 http://127.0.0.1:$(MIHOMO_PANEL_PORT)/health || echo "Disabled or Failed"
+reload-mihomo: ## Restart mihomo in-place to reload .env & rules.yaml
+	@$(COMPOSE) restart mihomo
 
-logs: ## Follow logs for all containers
-	$(COMPOSE) logs -f --tail=200
+update-mihomo: ## Pull latest metacubex/mihomo & Zashboard UI and rebuild
+	$(COMPOSE) build --pull --no-cache mihomo
+	$(COMPOSE) up -d mihomo t3code
 
-logs-mihomo: ## Follow mihomo container logs
-	docker logs -f --tail=200 mihomo
+##@ Diagnostics & Logs
 
-logs-t3: ## Follow t3code container logs
-	docker logs -f --tail=200 t3code
+check: ## Run full isolation, kill-switch, exit IP, DNS & endpoint check
+	@bash scripts/check.sh
 
-fix-perms: ## Give node (container user) ownership of all projects
-	docker exec -u 0 t3code chown -R node:node /workspace
+logs: ## Follow logs for all containers  [TAIL=200]
+ifeq ($(HELP),1)
+	@printf "\n\033[1;36m▸ make logs / logs-mihomo / logs-t3\033[0m — Follow container logs\n\n"
+	@printf "  \033[1mParameters:\033[0m\n"
+	@printf "    \033[36mTAIL\033[0m  (optional)  Number of recent lines to show (default: 200)\n\n"
+	@printf "  \033[1mExamples:\033[0m\n"
+	@printf "    make logs\n"
+	@printf "    make logs-mihomo TAIL=50\n\n"
+else
+	$(COMPOSE) logs -f --tail=$(TAIL)
+endif
+
+logs-mihomo: ## Follow mihomo container logs  [TAIL=200]
+	docker logs -f --tail=$(TAIL) mihomo
+
+logs-t3: ## Follow t3code container logs  [TAIL=200]
+	docker logs -f --tail=$(TAIL) t3code
