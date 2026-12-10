@@ -29,7 +29,7 @@ Hardened Firefox (host)      ──► SOCKS5 (127.0.0.1:1080)  ──┘
 
 ## ویژگی‌ها
 
-- **رابط وب T3 Code + ایجنت‌های کدنویسی:** سرویس `t3 serve` را به‌صورت لوکال روی `127.0.0.1:3773` اجرا می‌کند و ابزارهای `@anthropic-ai/claude-code`، `@openai/codex` و **Antigravity CLI (`agy`)** به‌صورت پیش‌فرض داخل آن نصب هستند (همراه با ثبت خودکار Playwright MCP برای Claude Code و Antigravity)؛ همچنین دستور `make pair` (یا `./pair.sh`) لینک ورود (pairing) تولید می‌کند.
+- **رابط وب T3 Code + ایجنت‌های کدنویسی:** سرویس `t3 serve` را به‌صورت لوکال روی `127.0.0.1:3773` اجرا می‌کند و ابزارهای `@anthropic-ai/claude-code`، `@openai/codex`، `@opencode/cli` (`opencode`) و **Antigravity CLI (`agy`)** به‌صورت پیش‌فرض داخل آن نصب هستند (همراه با ثبت خودکار Playwright MCP برای Claude Code و Antigravity)؛ همچنین دستور `make pair` (یا `./pair.sh`) لینک ورود (pairing) تولید می‌کند.
 - **حالت‌های انعطاف‌پذیر پروکسی (`sub`، `uri` و `direct`):**
   - `sub` *(پیش‌فرض)*: لینک سابسکریپشن Xray/V2Ray (خروجی JSON پنل سنایی، JSON استاندارد، sing-box JSON یا لیست URI به‌صورت متن ساده/Base64) را دریافت کرده، به فرمت `sing-box` نسخه 1.14 به بالا تبدیل می‌کند، سریع‌ترین سرور را با `urltest` (`auto`) انتخاب کرده و ترافیک خروجی را از طریق تونل SSH به سرور نهایی هدایت می‌کند.
   - `uri`: اتصال تکی از طریق یک لینک کانفیگ (`vless://`، `vmess://`، `trojan://` یا `ss://`) در متغیر `PROXY_URI` و عبور آن از تونل SSH.
@@ -38,8 +38,9 @@ Hardened Firefox (host)      ──► SOCKS5 (127.0.0.1:1080)  ──┘
 - **مسیریابی شفاف TUN و Kill Switch:** کانتینر `t3code` فضای شبکه `singbox` را به اشتراک می‌گذارد (`network_mode: "service:singbox"`) و تا آماده شدن کامل `singbox` (بالا آمدن `tun0` و باز شدن پورت `1080`) صبر می‌کند. تمام ترافیک خروجی کانتینر با `strict_route: true` از `tun0` عبور می‌کند.
 - **بدون نشت DNS (No DNS Leaks):** تنظیم DNS کانتینر روی `1.1.1.1` قرار می‌گیرد تا تمام درخواست‌ها وارد `tun0` شده، توسط `hijack-dns` رهگیری شوند و از طریق DoH (`https://1.1.1.1/dns-query`) روی `ssh-exit` حل شوند.
 - **پروکسی SOCKS5/HTTP روی سیستم میزبان + فایرفاکس امن‌شده:** یک ورودی `mixed` روی `127.0.0.1:1080` برای برنامه‌های سیستم میزبان (macOS) باز می‌کند و دستور `make firefox` یک پروفایل ایزوله از Firefox با DNS از راه دور روی SOCKS5 و تایم‌زون هماهنگ با `.env` اجرا می‌کند.
+- **رابط Clash API و داشبورد تحت وب (`experimental.clash_api`):** بخش `experimental.clash_api` در `sing-box` روی `127.0.0.1:9090` فعال است و داشبورد **Zashboard** به‌صورت داخلی در `http://127.0.0.1:9090/ui` (`make dashboard`) سرو می‌شود؛ همچنین می‌توانید از داشبوردهای تحت وب خارجی مثل Zashboard، Metacubexd یا Yacd برای مشاهده کانکشن‌های زنده، تست تاخیر نودها و تغییر لحظه‌ای گروه‌های خروجی (`selector`) استفاده کنید.
 - **ذخیره‌سازی یکپارچه تمام دیتاها در یک پوشه واحد (`DATA_DIR`):** کل دایرکتوری خانه کانتینر (`/home/node`) به یک پوشه واحد روی سیستم میزبان (`DATA_DIR` با پیش‌فرض `./data`) مانت می‌شود؛ بنابراین تمام فایل‌ها، اسکیل‌ها (`.claude/skills`، `.codex/skills`، `.gemini/config/skills`، `.agents/skills`)، پلاگین‌ها، تنظیمات MCP، نشست‌های لاگین، `.config`، `.local/bin`، `.npm-global`، `.ssh` و وضعیت `t3` با تغییر `docker-compose.yaml`، ریستارت، بیلد مجدد یا حتی `docker compose down -v` از بین نمی‌روند.
-- **اتصال داینامیک پروژه‌ها از طریق `.env`:** مسیر پروژه‌های خود را در متغیر `PROJECTS` داخل `.env` مشخص کنید تا خودکار در `/workspace/<نام-پوشه>` مانت شوند.
+- **اتصال داینامیک پروژه‌ها از طریق `.env`:** با `PROJECTS_DIR` یک پوشه‌ی کامل میزبان (مثلاً `~/Projects`) به‌عنوان `/workspace` مانت می‌شود و هر زیرپوشه بدون نیاز به لیست کردن در `/workspace/<نام-پوشه>` در دسترس است. پوشه‌های اضافه را در `PROJECTS` بنویسید تا آن‌ها هم در `/workspace/<نام-پوشه>` مانت شوند.
 
 ## ساختار پروژه
 
@@ -47,7 +48,7 @@ Hardened Firefox (host)      ──► SOCKS5 (127.0.0.1:1080)  ──┘
 
 ```text
 .
-├── Dockerfile              # Node 22 + t3 + claude-code + codex + antigravity CLI (agy) + Playwright MCP
+├── Dockerfile              # Node 22 + t3 + claude-code + codex + opencode + antigravity CLI (agy) + Playwright MCP
 ├── entrypoint.sh           # Xvfb/noVNC، تنظیم Git، ثبت MCP و لاگین اختیاری با API key
 ├── t3-pair                 # اسکریپت داخل کانتینر برای ساخت لینک pairing
 ├── pair.sh                 # میان‌بر روی میزبان برای ساخت لینک pairing
@@ -114,6 +115,9 @@ SSH_KEY_FILE=~/.ssh/id_rsa
 
 # Proxy & T3 Code
 SOCKS_PORT=1080
+CLASH_API_ENABLED=true
+CLASH_API_PORT=9090
+CLASH_API_SECRET=
 DATA_DIR=./data
 T3_PORT=3773
 T3_CPUS=0
@@ -132,10 +136,17 @@ WORKSPACE_LANG=en_US.UTF-8
 WORKSPACE_TERM=xterm-256color
 
 # Git Identity
-GIT_USER_NAME=your-name
-GIT_USER_EMAIL=you@example.com
+# Host ~/.gitconfig is mounted read-only and included in the container,
+# so commits inside the container match commits on the host.
+# include/includeIf entries (e.g. gitdir:~/Projects/work/) are rewritten for /workspace
+# paths on `make up` / `make build`, and their files are mounted read-only.
+# HOST_GITCONFIG=~/.gitconfig
+# Optional override (empty = use identity from host Git config)
+GIT_USER_NAME=
+GIT_USER_EMAIL=
 
 # Projects (مسیرها با کاما جدا می‌شوند و در /workspace/<نام-پوشه> مانت می‌شوند)
+PROJECTS_DIR=~/Projects
 PROJECTS=/path/to/project-a,/other/path/project-b:custom-b
 ```
 
@@ -174,6 +185,36 @@ make agy-login     # لاگین Antigravity CLI با حساب گوگل (لینک
 
 <div dir="rtl">
 
+## مسیریابی جداگانه (Split Routing)
+
+می‌توانید برای یک سری IP، رنج IP یا دامنه، یک **کانفیگ پروکسی جداگانه** تعریف کنید. ترافیک این مقصدها فقط از همین کانفیگ خارج می‌شود و دیگر به پروکسی اصلی یا SSH exit نمی‌رود. بقیه‌ی ترافیک مثل قبل از زنجیره‌ی اصلی (پروکسی بالادستی + SSH) عبور می‌کند. هر دو مسیر همزمان فعال‌اند.
+
+</div>
+
+```text
+dest ∈ SPLIT_CIDRS / SPLIT_DOMAINS ──► SPLIT_PROXY ──► Internet      (no SSH, no main proxy)
+everything else                    ──► auto ──► SSH Exit ──► Internet (unchanged)
+```
+
+```env
+# یک یا چند لینک (vless/vmess/trojan/ss/socks/ssh — مثلاً ssh://user@host:2222) با فاصله، یا لینک سابسکریپشن http(s)
+SPLIT_PROXY=vless://uuid@split.example.com:443?security=tls&sni=split.example.com#split
+# کلید خصوصی برای ssh:// (اختیاری، پیش‌فرض همان SSH_KEY_FILE)؛ یا ssh://user:password@host:port
+# SPLIT_SSH_KEY_FILE=~/.ssh/id_rsa
+# لیست IP یا CIDR جدا شده با کاما (IPv4 یا IPv6)
+SPLIT_CIDRS=203.0.113.10,198.51.100.0/24
+# اختیاری: دامنه‌ها (شامل ساب‌دامین‌ها)؛ DNS همچنان از سرور اصلی resolve می‌شود
+SPLIT_DOMAINS=example.com
+```
+
+<div dir="rtl">
+
+بعد از تغییر `.env` دستور `make up` یا `make build` را اجرا کنید. در لاگ شروع، خط `🔀 Split:` نمایش داده می‌شود. اگر `SPLIT_PROXY` دانلود یا پارس نشود، `singbox` اصلاً بالا نمی‌آید تا این ترافیک از مسیر دیگری نرود. اگر چند سرور داشته باشید، سریع‌ترین با `urltest` (تگ `split-auto`) انتخاب می‌شود.
+
+</div>
+
+<div dir="rtl">
+
 ## دستورات
 
 برای مشاهده تمام دستورات موجود `make` (یا `make help`) را اجرا کنید:
@@ -183,16 +224,24 @@ make agy-login     # لاگین Antigravity CLI با حساب گوگل (لینک
 | `make` / `make help` | نمایش فهرست دستورات موجود |
 | `make setup` | ساخت `.env` از روی `.env.example` |
 | `make sync-projects` | تولید مجدد `docker-compose.override.yaml` از روی `PROJECTS` در `.env` |
+| `make add-project P=/path[:name]` | اضافه کردن پوشه به `PROJECTS` در `.env` (اگر روی هاست نباشد ساخته می‌شود) و مانت فوری آن؛ چند مسیر را می‌توان با کاما جدا کرد |
+| `make remove-project P=<نام یا /path>` | حذف پروژه از `PROJECTS` و مانت مجدد (پوشه روی هاست حذف نمی‌شود) |
+| `make projects` | لیست پروژه‌های `PROJECTS` و وضعیت مانت هر کدام در `t3code` |
 | `make up` | همگام‌سازی مسیر پروژه‌ها و اجرای کانتینرها در پس‌زمینه |
 | `make build` | همگام‌سازی مسیر پروژه‌ها، ساخت مجدد ایمیج‌ها و اجرای کانتینرها |
+| `make update` | به‌روزرسانی `t3`، `claude`، `codex`، `opencode`، `agy`، Playwright MCP و Chromium به آخرین نسخه. فقط `t3code` از نو ساخته و اجرا می‌شود و سشن‌ها، لاگین‌ها و تنظیمات داخل `./data` و volume `t3_userdata` دست نمی‌خورند. پکیج‌هایی که خودتان در `~/.npm-global` نصب کرده‌اید هم آپدیت می‌شوند |
+| `make versions` | نمایش نسخه‌ی نصب‌شده‌ی CLIها |
 | `make down` | توقف و حذف کانتینرها |
 | `make restart` | راه‌اندازی مجدد کانتینرها (دریافت مجدد سابسکریپشن هنگام شروع `singbox`) |
 | `make ps` | نمایش وضعیت کانتینرها |
 | `make pair` | ساخت لینک ورود T3 Code (مثلاً `make pair TTL=30d`) |
 | `make claude` / `make claude-login` | اجرای CLI کلود کد (`claude`) داخل کانتینر `t3code` |
 | `make codex-login` | لاگین به Codex با حساب ChatGPT |
+| `make opencode` | اجرای OpenCode CLI (`opencode`) داخل کانتینر `t3code` |
 | `make agy` / `make agy-login` | اجرای Antigravity CLI (`agy`) و لاگین OAuth گوگل داخل کانتینر `t3code` |
 | `make shell` | باز کردن شل تعاملی `bash` داخل کانتینر `t3code` |
+| `make root-shell` | باز کردن شل `bash` داخل `t3code` با کاربر روت (مثلاً برای `apt-get install`) |
+| `make dashboard` | باز کردن داشبورد وب `sing-box` (Zashboard) در مسیر `http://127.0.0.1:9090/ui` |
 | `make firefox` | اجرای Firefox امن‌شده روی پروکسی `127.0.0.1:1080` |
 | `make check` | بررسی IP پروکسی میزبان، IP کانتینر، تونل شفاف TUN، DNS و پورت لوکال T3 |
 | `make logs` | مشاهده زنده لاگ تمام کانتینرها |

@@ -1,3 +1,8 @@
 .env
 docker-compose.override.yaml
 data/
+.gitconfig.host-includes
+mihomo-chain/rules.yaml
+mihomo-chain/history/
+__pycache__/
+*.pyc

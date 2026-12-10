@@ -1,7 +1,7 @@
 services:
-  singbox:
-    build: ./singbox-chain
-    container_name: singbox
+  mihomo:
+    build: ./mihomo-chain
+    container_name: mihomo
     restart: unless-stopped
     cap_add:
       - NET_ADMIN
@@ -11,21 +11,40 @@ services:
       - "127.0.0.1:${SOCKS_PORT:-1080}:1080"
       - "127.0.0.1:${T3_PORT:-3773}:3773"
       - "127.0.0.1:${BROWSER_PORT:-6080}:6080"
+      - "127.0.0.1:${CLASH_API_PORT:-9090}:9090"
+      - "127.0.0.1:${MIHOMO_PANEL_PORT:-9091}:9091"
     environment:
+      - TZ=${TZ:-Europe/Helsinki}
       - PROXY_MODE=${PROXY_MODE:-sub}
       - SUB_URL=${SUB_URL:-}
       - SUB_TEST_INTERVAL=${SUB_TEST_INTERVAL:-5m}
       - PROXY_URI=${PROXY_URI:-}
-      - SSH_ENABLED=${SSH_ENABLED:-true}
-      - SSH_HOST=${SSH_HOST:-}
-      - SSH_PORT=${SSH_PORT:-22}
-      - SSH_USER=${SSH_USER:-}
-      - SSH_KEY_PATH=/etc/sing-box/ssh-key
+      - EXIT_ENABLED=${EXIT_ENABLED:-true}
+      - EXIT_URI=${EXIT_URI:-}
+      - SSH_KEY_PATH=/etc/mihomo/ssh-key
+      - CLASH_API_ENABLED=${CLASH_API_ENABLED:-true}
+      - CLASH_API_PORT=${CLASH_API_PORT:-9090}
+      - CLASH_API_SECRET=${CLASH_API_SECRET:-}
+      - MIHOMO_PANEL_ENABLED=${MIHOMO_PANEL_ENABLED:-true}
+      - MIHOMO_PANEL_PORT=${MIHOMO_PANEL_PORT:-9091}
+      - T3_PORT=${T3_PORT:-3773}
+      - BROWSER_PORT=${BROWSER_PORT:-6080}
+      - ISOLATED_SUBNET=${ISOLATED_SUBNET:-192.168.88.0/24}
+      - MIHOMO_ISOLATED_IP=${MIHOMO_ISOLATED_IP:-192.168.88.2}
+      - T3_ISOLATED_IP=${T3_ISOLATED_IP:-192.168.88.10}
+    networks:
+      mihomo_ext: {}
+      t3_isolated:
+        ipv4_address: ${MIHOMO_ISOLATED_IP:-192.168.88.2}
     volumes:
-      - ${SSH_KEY_FILE:-~/.ssh/id_rsa}:/etc/sing-box/ssh-key:ro
+      - ${SSH_KEY_FILE:-~/.ssh/id_rsa}:/etc/mihomo/ssh-key:ro
+      - ./mihomo-chain/rules.yaml:/etc/mihomo/rules.yaml
+      - ./mihomo-chain/history:/etc/mihomo/history
+      - mihomo_data:/etc/mihomo/cache
     sysctls:
       - net.ipv4.ip_forward=1
-      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
     healthcheck:
       test: ["CMD-SHELL", "test -d /sys/class/net/tun0 && nc -z 127.0.0.1 1080"]
       interval: 2s
@@ -40,15 +59,29 @@ services:
     restart: unless-stopped
     init: true
     shm_size: 1gb
-    network_mode: "service:singbox"
+    cap_add:
+      - NET_ADMIN
+    networks:
+      t3_isolated:
+        ipv4_address: ${T3_ISOLATED_IP:-192.168.88.10}
+    dns:
+      - 1.1.1.1
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
     depends_on:
-      singbox:
+      mihomo:
         condition: service_healthy
     cpus: ${T3_CPUS:-0}
     volumes:
       # Single unified persistent home directory for all agents, skills, plugins,
       # configs, caches, local binaries, and T3 Code state (survives rebuilds/resets)
       - ${DATA_DIR:-./data}:/home/node
+      # SQLite WAL (-shm mmap) requires native Linux filesystem semantics rather than macOS VirtioFS
+      - t3_userdata:/home/node/.t3/userdata
+      # Host Git config (read-only), included from the container's ~/.gitconfig by entrypoint.sh
+      - ${HOST_GITCONFIG:-~/.gitconfig}:/home/node/.gitconfig.host:ro
+      # Project mounts are managed in docker-compose.override.yaml (`make sync-projects`)
     environment:
       - HOME=/home/node
       - NODE_ENV=production
@@ -66,6 +99,7 @@ services:
       - GIT_USER_EMAIL=${GIT_USER_EMAIL:-}
       - T3_PORT=${T3_PORT:-3773}
       - BROWSER_PORT=${BROWSER_PORT:-6080}
+      - GATEWAY_IP=${MIHOMO_ISOLATED_IP:-192.168.88.2}
       - DISPLAY=:99
       - PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
       - T3_PUBLIC_URL=${T3_PUBLIC_URL:-}
@@ -76,3 +110,17 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GOOGLE_GEMINI_BASE_URL=${GOOGLE_GEMINI_BASE_URL:-}
     working_dir: /workspace
+
+networks:
+  mihomo_ext:
+    driver: bridge
+  t3_isolated:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ISOLATED_SUBNET:-192.168.88.0/24}
+
+volumes:
+  t3_userdata:
+  mihomo_data:
